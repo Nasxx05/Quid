@@ -51,8 +51,16 @@ describe('app/api server pipeline', () => {
   it('streams fixture analysis SSE events and supports single-token retry', async () => {
     const healthRes = await healthGet();
     expect(healthRes.status).toBe(200);
-    const health = (await healthRes.json()) as { defaultMode: string };
+    const health = (await healthRes.json()) as {
+      defaultMode: string;
+      missingEnvVars?: string[];
+    };
     expect(health.defaultMode).toBe('fixture');
+    expect(health.missingEnvVars).toEqual([
+      'HELIUS_API_KEY',
+      'COINGECKO_PRO_API_KEY',
+      'JUPITER_API_KEY',
+    ]);
 
     const res = await analyzePost(
       makeJsonRequest('http://localhost/api/analyze', {

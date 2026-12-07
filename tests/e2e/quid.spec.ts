@@ -259,9 +259,9 @@ test.describe('Quid E2E', () => {
     // Client did not force mode: 'fixture'
     expect(seenBodies[0]?.mode).toBeUndefined();
 
-    // Navigate back to Search and enter SECOND_ADDRESS
+    // Navigate back to Search (input is cleared automatically) and enter SECOND_ADDRESS
     await page.getByRole('button', { name: 'Search', exact: true }).click();
-    await page.getByRole('button', { name: /Clear wallet address/i }).click();
+    await expect(page.getByLabel(/Solana wallet address/i)).toHaveValue('');
     await page.getByLabel(/Solana wallet address/i).fill(SECOND_ADDRESS);
     await page.getByRole('button', { name: 'Analyze' }).click();
 

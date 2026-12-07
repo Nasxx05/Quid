@@ -220,8 +220,21 @@ export const ReportScreen: React.FC<ReportScreenProps> = ({
   return (
     <div className="mx-auto max-w-[1360px] px-4 py-6 sm:px-6 sm:py-8">
       {/* Contextual State Alerts */}
-      {(analysis.isStale || failedHoldings.length > 0) && (
+      {(analysis.isIllustrative || analysis.isStale || failedHoldings.length > 0) && (
         <div className="mb-5 space-y-2.5">
+          {analysis.isIllustrative && (
+            <div
+              role="status"
+              className="rounded-xl border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-xs leading-relaxed text-[#92400e]"
+            >
+              <strong className="font-semibold">Sample fixture data:</strong> Live API keys
+              (<code className="font-mono-tabular">HELIUS_API_KEY</code>,{' '}
+              <code className="font-mono-tabular">COINGECKO_PRO_API_KEY</code>,{' '}
+              <code className="font-mono-tabular">JUPITER_API_KEY</code>) are not configured on this
+              server, so the tokens below are simulated demo holdings rather than real on-chain
+              balances for this wallet address.
+            </div>
+          )}
           {analysis.isStale && <StaleBanner ageLabel={ageLabel} onRefresh={onRefresh} />}
           {failedHoldings.length > 0 && (
             <PartialFailureBanner

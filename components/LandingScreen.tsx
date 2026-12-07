@@ -9,6 +9,10 @@ import { TokenCoinIcon } from './TokenCoinIcon';
 interface LandingScreenProps {
   initialAddress: string;
   onAnalyze: (address: string) => void;
+  serverModeInfo?: {
+    defaultMode: 'live' | 'fixture';
+    missingEnvVars: string[];
+  } | null;
 }
 
 const ECOSYSTEM_COINS = [
@@ -21,6 +25,7 @@ const ECOSYSTEM_COINS = [
 export const LandingScreen: React.FC<LandingScreenProps> = ({
   initialAddress,
   onAnalyze,
+  serverModeInfo,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
   const prevInitialRef = useRef(initialAddress);
@@ -233,6 +238,21 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
             <p id="wallet-readonly-note" className="px-1 text-xs text-[#71717a]">
               No wallet connection, private keys, or trade execution. Public address scan only.
             </p>
+
+            {serverModeInfo?.defaultMode === 'fixture' && (
+              <div
+                role="status"
+                className="rounded-xl border border-[#fde68a] bg-[#fffbeb] px-4 py-3 text-xs leading-relaxed text-[#92400e]"
+              >
+                <strong className="font-semibold">Simulation mode active:</strong> Live Solana API
+                keys are not configured on this server
+                {serverModeInfo.missingEnvVars.length > 0
+                  ? ` (missing: ${serverModeInfo.missingEnvVars.join(', ')})`
+                  : ''}
+                . Wallet searches will display sample fixture tokens instead of real on-chain
+                balances until those environment variables are set on the server.
+              </div>
+            )}
           </div>
 
           {/* Warm Stone Editorial Highlights */}

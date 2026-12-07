@@ -38,6 +38,10 @@ export function QuidApp() {
   const [sellSize, setSellSize] = useState<SellSize>(100);
   const [inspectedTokenId, setInspectedTokenId] = useState<string | null>(null);
   const [landingDraftAddress, setLandingDraftAddress] = useState('');
+  const [serverModeInfo, setServerModeInfo] = useState<{
+    defaultMode: 'live' | 'fixture';
+    missingEnvVars: string[];
+  } | null>(null);
   const [retryingTokenId, setRetryingTokenId] = useState<string | null>(null);
   const [pendingChecks, setPendingChecks] = useState(0);
   const [progress, setProgress] = useState<ProgressState>({
@@ -54,7 +58,27 @@ export function QuidApp() {
   const lastAnalyzeArgsRef = useRef<{ address: string; presetId?: DatasetPresetId } | null>(null);
 
   useEffect(() => {
+    let active = true;
+    fetch('/api/health', { cache: 'no-store' })
+      .then((res) => (res.ok ? res.json() : null))
+      .then(
+        (
+          data: {
+            defaultMode?: 'live' | 'fixture';
+            missingEnvVars?: string[];
+          } | null
+        ) => {
+          if (!active || !data?.defaultMode) return;
+          setServerModeInfo({
+            defaultMode: data.defaultMode,
+            missingEnvVars: Array.isArray(data.missingEnvVars) ? data.missingEnvVars : [],
+          });
+        }
+      )
+      .catch(() => {});
+
     return () => {
+      active = false;
       abortRef.current?.abort();
     };
   }, []);
@@ -345,7 +369,10 @@ export function QuidApp() {
         <div className="mx-auto flex max-w-[1360px] flex-wrap items-center justify-between gap-3 px-4 py-3.5 sm:px-6">
           <button
             type="button"
-            onClick={() => setScreen('landing')}
+            onClick={() => {
+              if (screen !== 'progress') setLandingDraftAddress('');
+              setScreen('landing');
+            }}
             className="text-left text-[19px] font-bold tracking-[-0.025em] text-[#111111]"
           >
             Quid
@@ -366,6 +393,9 @@ export function QuidApp() {
                   disabled={disabled}
                   onClick={() => {
                     if (disabled) return;
+                    if (item.id === 'landing' && screen !== 'progress') {
+                      setLandingDraftAddress('');
+                    }
                     setScreen(item.id);
                   }}
                   aria-current={active ? 'page' : undefined}
@@ -390,6 +420,7 @@ export function QuidApp() {
         {screen === 'landing' && (
           <LandingScreen
             initialAddress={landingDraftAddress}
+            serverModeInfo={serverModeInfo}
             onAnalyze={(addr) => void startStreamingAnalysis(addr)}
           />
         )}
