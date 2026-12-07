@@ -25,32 +25,46 @@ function parseSseFrame(frame: string): AnalysisProgressEvent | null {
  */
 export async function readAnalysisEventStream(
   body: ReadableStream<Uint8Array>,
-  onEvent: (event: AnalysisProgressEvent) => void
+  onEvent: (event: AnalysisProgressEvent) => void,
+  signal?: AbortSignal
 ): Promise<void> {
   const reader = body.getReader();
   const decoder = new TextDecoder();
   let buffer = '';
 
-  while (true) {
-    const { value, done } = await reader.read();
-    if (done) {
-      buffer += decoder.decode();
-      if (buffer.trim()) {
-        for (const frame of buffer.split(/\r?\n\r?\n/)) {
-          const event = parseSseFrame(frame);
-          if (event) onEvent(event);
+  const onAbort = () => {
+    void reader.cancel().catch(() => {});
+  };
+  signal?.addEventListener('abort', onAbort, { once: true });
+
+  try {
+    while (!signal?.aborted) {
+      const { value, done } = await reader.read();
+      if (signal?.aborted) break;
+
+      if (done) {
+        buffer += decoder.decode();
+        if (buffer.trim()) {
+          for (const frame of buffer.split(/\r?\n\r?\n/)) {
+            if (signal?.aborted) break;
+            const event = parseSseFrame(frame);
+            if (event) onEvent(event);
+          }
         }
+        break;
       }
-      break;
-    }
 
-    buffer += decoder.decode(value, { stream: true });
-    const frames = buffer.split(/\r?\n\r?\n/);
-    buffer = frames.pop() ?? '';
+      buffer += decoder.decode(value, { stream: true });
+      const frames = buffer.split(/\r?\n\r?\n/);
+      buffer = frames.pop() ?? '';
 
-    for (const frame of frames) {
-      const event = parseSseFrame(frame);
-      if (event) onEvent(event);
+      for (const frame of frames) {
+        if (signal?.aborted) break;
+        const event = parseSseFrame(frame);
+        if (event) onEvent(event);
+      }
     }
+  } finally {
+    signal?.removeEventListener('abort', onAbort);
   }
 }

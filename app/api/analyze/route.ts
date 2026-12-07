@@ -98,7 +98,7 @@ export async function POST(request: NextRequest) {
     status: 200,
     headers: {
       'Content-Type': 'text/event-stream; charset=utf-8',
-      'Cache-Control': 'no-cache, no-transform',
+      'Cache-Control': 'no-cache, no-store, no-transform',
       Connection: 'keep-alive',
     },
   });

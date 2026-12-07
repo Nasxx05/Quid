@@ -92,4 +92,51 @@ describe('app/api server pipeline', () => {
     const retryPayload = (await retryRes.json()) as { holding: { quoteStatus: string } };
     expect(retryPayload.holding.quoteStatus).toBe('Quoted');
   }, 15_000);
+
+  it('returns no-store SSE headers and distinct addresses across sequential analyze requests', async () => {
+    const firstAddr = SAMPLE_WALLET_ADDRESS;
+    const secondAddr = PRESET_ADDRESSES['empty-wallet'];
+
+    const res1 = await analyzePost(
+      makeJsonRequest(
+        'http://localhost/api/analyze',
+        { address: firstAddr, mode: 'fixture', presetId: 'illustrative' },
+        '10.0.0.6'
+      )
+    );
+    expect(res1.headers.get('cache-control')).toContain('no-store');
+    const text1 = await res1.text();
+    const last1 = JSON.parse(
+      text1
+        .split('\n\n')
+        .map((c) => c.trim())
+        .filter((c) => c.startsWith('data:'))
+        .at(-1)!
+        .slice(5)
+        .trim()
+    ) as { type: string; analysis: { address: string; holdings: unknown[] } };
+    expect(last1.analysis.address).toBe(firstAddr);
+    expect(last1.analysis.holdings.length).toBeGreaterThan(0);
+
+    const res2 = await analyzePost(
+      makeJsonRequest(
+        'http://localhost/api/analyze',
+        { address: secondAddr, mode: 'fixture', presetId: 'empty-wallet' },
+        '10.0.0.7'
+      )
+    );
+    const text2 = await res2.text();
+    const last2 = JSON.parse(
+      text2
+        .split('\n\n')
+        .map((c) => c.trim())
+        .filter((c) => c.startsWith('data:'))
+        .at(-1)!
+        .slice(5)
+        .trim()
+    ) as { type: string; analysis: { address: string; isEmpty?: boolean; holdings: unknown[] } };
+    expect(last2.analysis.address).toBe(secondAddr);
+    expect(last2.analysis.isEmpty).toBe(true);
+    expect(last2.analysis.holdings).toHaveLength(0);
+  });
 });

@@ -5,13 +5,11 @@ import { formatCoverageNote } from '@/core/format';
 import { applyFreshnessToHolding } from '@/core/freshness';
 import { computeTotals } from '@/core/valuation';
 import type {
-  DataMode,
   DatasetPresetId,
   SellSize,
   TokenHolding,
   WalletAnalysis,
 } from '@/core/types';
-import { DATASET_PRESETS } from '@/providers/fixtures/data';
 import { readAnalysisEventStream } from './analysisStream';
 import { HoldingsScreen } from './HoldingsScreen';
 import { LandingScreen } from './LandingScreen';
@@ -31,31 +29,19 @@ const NAV_ITEMS: Array<{ id: ScreenId; label: string }> = [
   { id: 'scenarios', label: 'Scenarios' },
 ];
 
-function clonePreset(presetId: DatasetPresetId, customAddress?: string): WalletAnalysis {
-  const base = DATASET_PRESETS[presetId];
-  return {
-    ...base,
-    address: customAddress ?? base.address,
-    holdings: base.holdings.map((h) => ({ ...h })),
-    dust: { ...base.dust, holdings: base.dust.holdings.map((d) => ({ ...d })) },
-    outOfScope: { ...base.outOfScope },
-  };
-}
-
 /**
  * Root client application shell managing wallet analysis state, SSE streaming, and screen navigation.
  */
 export function QuidApp() {
   const [screen, setScreen] = useState<ScreenId>('landing');
-  const [mode, setMode] = useState<DataMode>('fixture');
-  const [analysis, setAnalysis] = useState<WalletAnalysis>(() => clonePreset('illustrative'));
+  const [analysis, setAnalysis] = useState<WalletAnalysis | null>(null);
   const [sellSize, setSellSize] = useState<SellSize>(100);
   const [inspectedTokenId, setInspectedTokenId] = useState<string | null>(null);
   const [landingDraftAddress, setLandingDraftAddress] = useState('');
   const [retryingTokenId, setRetryingTokenId] = useState<string | null>(null);
   const [pendingChecks, setPendingChecks] = useState(0);
   const [progress, setProgress] = useState<ProgressState>({
-    address: DATASET_PRESETS.illustrative.address,
+    address: '',
     stage: 'balances',
     totalHoldings: 0,
     dustCount: 0,
@@ -65,43 +51,22 @@ export function QuidApp() {
   });
 
   const abortRef = useRef<AbortController | null>(null);
-  const healthCheckedRef = useRef(false);
-  const healthPromiseRef = useRef<Promise<DataMode> | null>(null);
-  const lastAnalyzeArgsRef = useRef<{ address: string; presetId?: DatasetPresetId }>({
-    address: DATASET_PRESETS.illustrative.address,
-    presetId: 'illustrative',
-  });
-
-  const ensureModeResolved = useCallback((): Promise<DataMode> => {
-    if (healthPromiseRef.current) return healthPromiseRef.current;
-
-    const promise = fetch('/api/health')
-      .then((res) => (res.ok ? res.json() : null))
-      .then((data: { liveConfigured?: boolean; liveProvidersImplemented?: boolean } | null): DataMode => {
-        const ready = Boolean(data?.liveConfigured && data?.liveProvidersImplemented);
-        const resolved: DataMode = ready ? 'live' : 'fixture';
-        healthCheckedRef.current = true;
-        setMode(resolved);
-        return resolved;
-      })
-      .catch((): DataMode => {
-        healthCheckedRef.current = true;
-        return 'fixture';
-      });
-
-    healthPromiseRef.current = promise;
-    return promise;
-  }, []);
+  const lastAnalyzeArgsRef = useRef<{ address: string; presetId?: DatasetPresetId } | null>(null);
 
   useEffect(() => {
-    void ensureModeResolved();
     return () => {
       abortRef.current?.abort();
     };
-  }, [ensureModeResolved]);
+  }, []);
 
   useEffect(() => {
-    if (analysis.wholeFailed || analysis.isEmpty || analysis.isStale || analysis.holdings.length === 0) {
+    if (
+      !analysis ||
+      analysis.wholeFailed ||
+      analysis.isEmpty ||
+      analysis.isStale ||
+      analysis.holdings.length === 0
+    ) {
       return;
     }
     const hasFreshQuoted = analysis.holdings.some(
@@ -112,7 +77,7 @@ export function QuidApp() {
     const timer = setInterval(() => {
       const now = Date.now();
       setAnalysis((prev) => {
-        if (prev.isStale) return prev;
+        if (!prev || prev.isStale) return prev;
         const nextHoldings = prev.holdings.map((h) => applyFreshnessToHolding(h, now));
         const becameStale = nextHoldings.some((h) => h.quoteStatus === 'Stale');
         if (!becameStale) return prev;
@@ -125,23 +90,26 @@ export function QuidApp() {
     }, FRESHNESS_POLL_INTERVAL_MS);
 
     return () => clearInterval(timer);
-  }, [analysis.wholeFailed, analysis.isEmpty, analysis.isStale, analysis.holdings]);
+  }, [analysis]);
 
   const inspectedToken: TokenHolding | null =
-    analysis.holdings.find((h) => h.id === inspectedTokenId) ?? null;
+    analysis?.holdings.find((h) => h.id === inspectedTokenId) ?? null;
 
   const startStreamingAnalysis = useCallback(
     async (address: string, presetId?: DatasetPresetId) => {
+      const trimmedAddress = address.trim();
       abortRef.current?.abort();
       const controller = new AbortController();
       abortRef.current = controller;
 
-      lastAnalyzeArgsRef.current = { address, presetId };
-      setLandingDraftAddress(address);
+      lastAnalyzeArgsRef.current = { address: trimmedAddress, presetId };
+      setLandingDraftAddress(trimmedAddress);
       setInspectedTokenId(null);
+      setRetryingTokenId(null);
       setPendingChecks(0);
+      setAnalysis(null);
       setProgress({
-        address,
+        address: trimmedAddress,
         stage: 'balances',
         totalHoldings: 0,
         dustCount: 0,
@@ -152,23 +120,21 @@ export function QuidApp() {
       setScreen('progress');
 
       try {
-        const resolvedMode = presetId
-          ? 'fixture'
-          : healthCheckedRef.current
-            ? mode
-            : await ensureModeResolved();
-        const effectiveMode: DataMode = presetId ? 'fixture' : resolvedMode;
+        // Only send explicit fixture mode when a preset is chosen; otherwise let the server
+        // authoritatively resolve live vs fixture mode from its current environment config.
+        const requestBody = presetId
+          ? { address: trimmedAddress, mode: 'fixture' as const, presetId }
+          : { address: trimmedAddress };
 
         const response = await fetch('/api/analyze', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({
-            address,
-            mode: effectiveMode,
-            presetId: effectiveMode === 'fixture' ? presetId ?? 'illustrative' : undefined,
-          }),
+          cache: 'no-store',
+          body: JSON.stringify(requestBody),
           signal: controller.signal,
         });
+
+        if (abortRef.current !== controller || controller.signal.aborted) return;
 
         if (!response.ok || !response.body) {
           const payload = (await response.json().catch(() => null)) as { error?: string } | null;
@@ -182,53 +148,64 @@ export function QuidApp() {
 
         let transitionedToReport = false;
 
-        await readAnalysisEventStream(response.body, (event) => {
-          if (event.type === 'stage') {
-            setProgress((prev) => ({ ...prev, stage: event.stage }));
-          } else if (event.type === 'balances_loaded') {
-            setProgress((prev) => ({
-              ...prev,
-              totalHoldings: event.totalHoldings,
-              dustCount: event.dustCount,
-            }));
-          } else if (event.type === 'holding_updated') {
-            setProgress((prev) => {
-              const exists = prev.streamedHoldings.some((h) => h.id === event.holding.id);
-              const nextList = exists
-                ? prev.streamedHoldings.map((h) =>
-                    h.id === event.holding.id ? event.holding : h
-                  )
-                : [...prev.streamedHoldings, event.holding];
-              return {
-                ...prev,
-                resolved100Count: event.resolved100Count,
-                quotableCount: event.quotableCount,
-                streamedHoldings: nextList,
-              };
-            });
-          } else if (event.type === 'report_ready') {
-            if (effectiveMode === 'live') {
-              transitionedToReport = true;
-              setAnalysis(event.analysis);
-              setPendingChecks(event.pendingChecks);
-              setScreen((prev) => (prev === 'progress' ? 'report' : prev));
-            }
-          } else if (event.type === 'analysis_updated') {
-            if (effectiveMode === 'live') {
-              setAnalysis(event.analysis);
-              setPendingChecks(event.pendingChecks);
-            }
-          } else if (event.type === 'complete' || event.type === 'error') {
-            transitionedToReport = true;
-            setPendingChecks(0);
-            setAnalysis(event.analysis);
-            setScreen((prev) =>
-              event.type === 'error' || prev === 'progress' ? 'report' : prev
-            );
-          }
-        });
+        await readAnalysisEventStream(
+          response.body,
+          (event) => {
+            if (abortRef.current !== controller || controller.signal.aborted) return;
 
-        if (!transitionedToReport && !controller.signal.aborted) {
+            if (event.type === 'stage') {
+              setProgress((prev) => ({ ...prev, stage: event.stage }));
+            } else if (event.type === 'balances_loaded') {
+              setProgress((prev) => ({
+                ...prev,
+                totalHoldings: event.totalHoldings,
+                dustCount: event.dustCount,
+              }));
+            } else if (event.type === 'holding_updated') {
+              setProgress((prev) => {
+                const exists = prev.streamedHoldings.some((h) => h.id === event.holding.id);
+                const nextList = exists
+                  ? prev.streamedHoldings.map((h) =>
+                      h.id === event.holding.id ? event.holding : h
+                    )
+                  : [...prev.streamedHoldings, event.holding];
+                return {
+                  ...prev,
+                  resolved100Count: event.resolved100Count,
+                  quotableCount: event.quotableCount,
+                  streamedHoldings: nextList,
+                };
+              });
+            } else if (event.type === 'report_ready') {
+              if (event.analysis.address !== trimmedAddress) return;
+              if (event.analysis.mode === 'live') {
+                transitionedToReport = true;
+                setAnalysis(event.analysis);
+                setPendingChecks(event.pendingChecks);
+                setScreen((prev) => (prev === 'progress' ? 'report' : prev));
+              }
+            } else if (event.type === 'analysis_updated') {
+              if (event.analysis.address !== trimmedAddress) return;
+              if (event.analysis.mode === 'live') {
+                setAnalysis(event.analysis);
+                setPendingChecks(event.pendingChecks);
+              }
+            } else if (event.type === 'complete' || event.type === 'error') {
+              if (event.analysis.address !== trimmedAddress) return;
+              transitionedToReport = true;
+              setPendingChecks(0);
+              setAnalysis(event.analysis);
+              setScreen((prev) =>
+                event.type === 'error' || prev === 'progress' ? 'report' : prev
+              );
+            }
+          },
+          controller.signal
+        );
+
+        if (abortRef.current !== controller || controller.signal.aborted) return;
+
+        if (!transitionedToReport) {
           setProgress((prev) => ({
             ...prev,
             stage: 'error',
@@ -236,7 +213,13 @@ export function QuidApp() {
           }));
         }
       } catch (err) {
-        if (err instanceof DOMException && err.name === 'AbortError') return;
+        if (
+          abortRef.current !== controller ||
+          controller.signal.aborted ||
+          (err instanceof DOMException && err.name === 'AbortError')
+        ) {
+          return;
+        }
         setProgress((prev) => ({
           ...prev,
           stage: 'error',
@@ -244,10 +227,11 @@ export function QuidApp() {
         }));
       }
     },
-    [mode, ensureModeResolved]
+    []
   );
 
   const handleRefresh = useCallback(() => {
+    if (!analysis) return;
     const targetPreset =
       analysis.mode === 'fixture'
         ? analysis.presetId === 'stale-data'
@@ -255,17 +239,20 @@ export function QuidApp() {
           : analysis.presetId
         : undefined;
     void startStreamingAnalysis(analysis.address, targetPreset);
-  }, [analysis.address, analysis.mode, analysis.presetId, startStreamingAnalysis]);
+  }, [analysis, startStreamingAnalysis]);
 
   const handleRetryFailedToken = useCallback(
     async (holding: TokenHolding) => {
+      if (!analysis) return;
+      const targetAddress = analysis.address;
       setRetryingTokenId(holding.id);
       try {
         const res = await fetch('/api/analyze/retry', {
           method: 'POST',
           headers: { 'Content-Type': 'application/json' },
+          cache: 'no-store',
           body: JSON.stringify({
-            address: analysis.address,
+            address: targetAddress,
             mintAddress: holding.mintAddress,
             rawAmount: holding.rawAmount,
             decimals: holding.decimals,
@@ -279,14 +266,17 @@ export function QuidApp() {
 
         if (!res.ok) {
           const errPayload = (await res.json().catch(() => null)) as { error?: string } | null;
-          setAnalysis((prev) => ({
-            ...prev,
-            holdings: prev.holdings.map((h) =>
-              h.id === holding.id
-                ? { ...h, statusNote: errPayload?.error ?? `Retry failed (${res.status}).` }
-                : h
-            ),
-          }));
+          setAnalysis((prev) => {
+            if (!prev || prev.address !== targetAddress) return prev;
+            return {
+              ...prev,
+              holdings: prev.holdings.map((h) =>
+                h.id === holding.id
+                  ? { ...h, statusNote: errPayload?.error ?? `Retry failed (${res.status}).` }
+                  : h
+              ),
+            };
+          });
           return;
         }
 
@@ -294,6 +284,7 @@ export function QuidApp() {
         if (!data.holding) return;
 
         setAnalysis((prev) => {
+          if (!prev || prev.address !== targetAddress) return prev;
           const updatedHoldings = prev.holdings.map((h) =>
             h.id === holding.id
               ? { ...data.holding!, id: h.id, logoUrl: data.holding!.logoUrl ?? h.logoUrl }
@@ -307,33 +298,38 @@ export function QuidApp() {
           };
         });
       } catch {
-        setAnalysis((prev) => ({
-          ...prev,
-          holdings: prev.holdings.map((h) =>
-            h.id === holding.id
-              ? { ...h, statusNote: 'Network error while retrying quote. Please try again.' }
-              : h
-          ),
-        }));
+        setAnalysis((prev) => {
+          if (!prev || prev.address !== targetAddress) return prev;
+          return {
+            ...prev,
+            holdings: prev.holdings.map((h) =>
+              h.id === holding.id
+                ? { ...h, statusNote: 'Network error while retrying quote. Please try again.' }
+                : h
+            ),
+          };
+        });
       } finally {
         setRetryingTokenId(null);
       }
     },
-    [analysis.address, analysis.mode, analysis.presetId]
+    [analysis]
   );
 
   const handleRetryAllFailedTokens = useCallback(async () => {
+    if (!analysis) return;
     const failed = analysis.holdings.filter((h) => h.quoteStatus === 'Failed');
     for (const holding of failed) {
       await handleRetryFailedToken(holding);
     }
-  }, [analysis.holdings, handleRetryFailedToken]);
+  }, [analysis, handleRetryFailedToken]);
 
   const handleRetryWholeAnalysis = useCallback(() => {
+    if (!analysis) return;
     const nextPreset =
       analysis.presetId === 'whole-failed' ? 'illustrative' : analysis.presetId;
     void startStreamingAnalysis(analysis.address, nextPreset);
-  }, [analysis.address, analysis.presetId, startStreamingAnalysis]);
+  }, [analysis, startStreamingAnalysis]);
 
   return (
     <div className="flex min-h-screen flex-col bg-[#fafaf9] text-[#111111]">
@@ -360,18 +356,25 @@ export function QuidApp() {
             className="inline-flex items-center gap-1 overflow-x-auto rounded-full border border-black/8 bg-[#f5f5f4] p-1"
           >
             {NAV_ITEMS.map((item) => {
+              const disabled = item.id !== 'landing' && !analysis;
               const active =
                 screen === item.id || (screen === 'progress' && item.id === 'landing');
               return (
                 <button
                   key={item.id}
                   type="button"
-                  onClick={() => setScreen(item.id)}
+                  disabled={disabled}
+                  onClick={() => {
+                    if (disabled) return;
+                    setScreen(item.id);
+                  }}
                   aria-current={active ? 'page' : undefined}
                   className={`rounded-full px-3.5 py-1.5 text-xs font-semibold whitespace-nowrap transition-all ${
                     active
                       ? 'bg-white text-[#111111] shadow-[0_2px_6px_rgba(17,17,17,0.06)]'
-                      : 'text-[#52525b] hover:text-[#111111]'
+                      : disabled
+                        ? 'cursor-not-allowed text-[#a1a1aa]'
+                        : 'text-[#52525b] hover:text-[#111111]'
                   }`}
                 >
                   {item.label}
@@ -398,17 +401,19 @@ export function QuidApp() {
               abortRef.current?.abort();
               setScreen('landing');
             }}
-            onRetry={() =>
+            onRetry={() => {
+              if (!lastAnalyzeArgsRef.current) return;
               void startStreamingAnalysis(
                 lastAnalyzeArgsRef.current.address,
                 lastAnalyzeArgsRef.current.presetId
-              )
-            }
+              );
+            }}
           />
         )}
 
-        {screen === 'report' && (
+        {screen === 'report' && analysis && (
           <ReportScreen
+            key={`${analysis.id}:${analysis.address}`}
             analysis={analysis}
             sellSize={sellSize}
             onChangeSellSize={setSellSize}
@@ -417,7 +422,10 @@ export function QuidApp() {
             onRetryAllFailedTokens={() => void handleRetryAllFailedTokens()}
             onRetryWholeAnalysis={handleRetryWholeAnalysis}
             onInspectToken={(h) => setInspectedTokenId(h.id)}
-            onBackToSearch={() => setScreen('landing')}
+            onBackToSearch={() => {
+              setLandingDraftAddress('');
+              setScreen('landing');
+            }}
             onNavigateHoldings={() => setScreen('holdings')}
             onNavigateScenarios={() => setScreen('scenarios')}
             retryingTokenId={retryingTokenId}
@@ -425,8 +433,9 @@ export function QuidApp() {
           />
         )}
 
-        {screen === 'holdings' && (
+        {screen === 'holdings' && analysis && (
           <HoldingsScreen
+            key={`${analysis.id}:${analysis.address}`}
             holdings={analysis.holdings}
             dust={analysis.dust}
             sellSize={sellSize}
@@ -436,8 +445,9 @@ export function QuidApp() {
           />
         )}
 
-        {screen === 'scenarios' && (
+        {screen === 'scenarios' && analysis && (
           <ScenariosScreen
+            key={`${analysis.id}:${analysis.address}`}
             analysis={analysis}
             activeSellSize={sellSize}
             onSelectSellSize={setSellSize}

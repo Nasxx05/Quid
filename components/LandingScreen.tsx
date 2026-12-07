@@ -23,6 +23,7 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
   onAnalyze,
 }) => {
   const inputRef = useRef<HTMLInputElement | null>(null);
+  const prevInitialRef = useRef(initialAddress);
   const [address, setAddress] = useState(initialAddress || '');
   const [error, setError] = useState<string | null>(() =>
     initialAddress ? validateSolanaAddress(initialAddress) : null
@@ -34,13 +35,14 @@ export const LandingScreen: React.FC<LandingScreenProps> = ({
     if (!initialAddress && domVal) {
       setAddress(domVal);
     }
-  }, [initialAddress]);
+    // eslint-disable-next-line react-hooks/exhaustive-deps
+  }, []);
 
   useEffect(() => {
-    if (initialAddress) {
-      setAddress(initialAddress);
-      setError(validateSolanaAddress(initialAddress));
-    }
+    if (prevInitialRef.current === initialAddress) return;
+    prevInitialRef.current = initialAddress;
+    setAddress(initialAddress || '');
+    setError(initialAddress ? validateSolanaAddress(initialAddress) : null);
   }, [initialAddress]);
 
   const handleAnalyze = () => {

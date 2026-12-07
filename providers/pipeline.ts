@@ -525,6 +525,20 @@ export async function runWalletAnalysis(
     });
   }
 
+  if (signal?.aborted) {
+    return buildSnapshot({
+      mode,
+      presetId,
+      address,
+      timestampIso,
+      nonDust,
+      dust,
+      outOfScope: balanceResult.outOfScope,
+      config,
+      nowMs,
+    });
+  }
+
   const remainingSizeChecks = succeeded100Indices.length * OTHER_SIZES.length;
   const remainingUnpricedChecks = unpricedCheckIndices.length;
   const totalPendingAfter100 = remainingSizeChecks + remainingUnpricedChecks;
@@ -694,7 +708,9 @@ export async function runWalletAnalysis(
     nowMs,
   });
 
-  onEvent?.({ type: 'complete', analysis: finalAnalysis });
+  if (!signal?.aborted) {
+    onEvent?.({ type: 'complete', analysis: finalAnalysis });
+  }
   return finalAnalysis;
 }
 

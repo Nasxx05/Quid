@@ -209,4 +209,90 @@ describe('providers/contracts & pipeline', () => {
     expect(airx.quoteStatus).toBe('No route');
     expect(airx.referenceUsd).toBeNull();
   });
+
+  it('isolates balance cache entries per wallet address on sequential live-mode runs', async () => {
+    const queue = new SharedRateLimitedQueue({ retries: 0, cacheTtlMs: 30_000 });
+    const walletA = SAMPLE_WALLET_ADDRESS;
+    const walletB = PRESET_ADDRESSES['partial-failure'];
+    const mintA = FIXTURE_MINTS.JUP;
+    const mintB = FIXTURE_MINTS.MOSS;
+
+    const balanceSource = {
+      name: 'Mock Helius',
+      async getBalances(ownerAddress: string) {
+        if (ownerAddress === walletA) {
+          return {
+            balances: [
+              {
+                mintAddress: mintA,
+                symbol: 'JUP',
+                name: 'Jupiter',
+                rawAmount: '100000000',
+                decimals: 6,
+                tokenProgram: 'spl' as const,
+              },
+            ],
+            outOfScope: { nftsExcluded: 0, lpExcluded: 0, stakedExcluded: 0, note: '' },
+            sourceName: 'Mock Helius',
+            fetchedAt: '2026-12-07T10:00:00.000Z',
+          };
+        }
+        return {
+          balances: [
+            {
+              mintAddress: mintB,
+              symbol: 'MOSS',
+              name: 'Moss Protocol',
+              rawAmount: '200000000',
+              decimals: 6,
+              tokenProgram: 'token-2022' as const,
+            },
+          ],
+          outOfScope: { nftsExcluded: 0, lpExcluded: 0, stakedExcluded: 0, note: '' },
+          sourceName: 'Mock Helius',
+          fetchedAt: '2026-12-07T10:00:01.000Z',
+        };
+      },
+    };
+
+    const priceSource = {
+      name: 'Mock Price',
+      async getPrices(mints: string[]) {
+        const map = new Map<string, { mintAddress: string; unitPriceUsd: number; priceSource: string; fetchedAt: string }>();
+        for (const mint of mints) {
+          map.set(mint, {
+            mintAddress: mint,
+            unitPriceUsd: 2,
+            priceSource: 'Mock',
+            fetchedAt: '2026-12-07T10:00:00.000Z',
+          });
+        }
+        return map;
+      },
+    };
+
+    const quoteSource = new FixtureQuoteSource({ nowIso: '2026-12-07T10:00:00.000Z' });
+
+    const resA = await runWalletAnalysis({
+      address: walletA,
+      mode: 'live',
+      balanceSource,
+      priceSource,
+      quoteSource,
+      queue,
+    });
+    const resB = await runWalletAnalysis({
+      address: walletB,
+      mode: 'live',
+      balanceSource,
+      priceSource,
+      quoteSource,
+      queue,
+    });
+
+    expect(resA.address).toBe(walletA);
+    expect(resA.holdings.map((h) => h.mintAddress)).toEqual([mintA]);
+    expect(resB.address).toBe(walletB);
+    expect(resB.holdings.map((h) => h.mintAddress)).toEqual([mintB]);
+  });
 });
