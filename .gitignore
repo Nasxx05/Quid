@@ -28,3 +28,7 @@ test-results/
 playwright-report/
 blob-report/
 playwright/.cache/
+
+# Editor and agent metadata
+.vscode/
+AGENTS.md
